@@ -1,5 +1,6 @@
 import type { CosmeticGroup } from '../shared/cosmetic'
-import { consentCosmetic, genericCosmetic, twitchCosmetic, xCosmetic, youtubeCosmetic } from '../shared/cosmetic'
+import { consentCosmetic, genericCosmetic, turtlecuteCosmetic, twitchCosmetic, xCosmetic, youtubeCosmetic } from '../shared/cosmetic'
+import { turtlecuteHosts } from '../shared/site-ads'
 import { defaultSettings } from '../shared/storage'
 import { buildDynamicRules } from './dynamic-rules'
 
@@ -29,6 +30,7 @@ function rules(pick: (group: CosmeticGroup) => readonly string[]): CosmeticRule[
     { selector: [...pick(youtubeCosmetic)], domains: sites.youtube },
     { selector: [...pick(twitchCosmetic)], domains: sites.twitch },
     { selector: [...pick(xCosmetic)], domains: sites.x },
+    { selector: [...pick(turtlecuteCosmetic)], domains: turtlecuteHosts },
   ].filter(rule => rule.selector.length > 0)
 }
 

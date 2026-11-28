@@ -20,23 +20,23 @@
  */
 
 /** Twitch's own markers for a stitched commercial break. */
-const adMarkers = [
+const adMarkerSelector = [
   '.player-ad-notice',
   '.commercial-break-in-progress',
   '[data-a-target="video-ad-label"]',
   '[data-a-target="video-ad-countdown"]',
-] as const
+].join(',')
 
 /** Where the countdown lives, when Twitch is showing one. */
 const countdownSelector = '[data-a-target="video-ad-countdown"]'
 
 /** Player containers, most specific first. */
-const playerSelectors = [
+const playerSelector = [
   '[data-a-target="video-player"]',
   '.video-player__container',
   '.persistent-player',
   '.video-player',
-] as const
+].join(',')
 
 export const coverClassName = 'vga-twitch-ad-cover'
 
@@ -77,45 +77,54 @@ interface Suppressed {
 export function createTwitchAdSuppressor(doc: Document = document, now: () => number = Date.now): TwitchAdSuppressor {
   let active: Suppressed | undefined
   let lastMarkerAt = 0
+  let expired = false
 
   function update(): boolean {
-    const marker = findMarker()
+    const player = findAdPlayer()
     const at = now()
-    if (marker) lastMarkerAt = at
+    if (player) lastMarkerAt = at
+    else if (at - lastMarkerAt > markerGraceMs) expired = false
+    if (expired) return false
 
     if (!active) {
-      if (!marker) return false
-      active = suppress()
-      return Boolean(active)
+      if (!player) return false
+      active = suppress(player.container, player.video, at)
+      return true
     }
 
-    if (at - active.startedAt > maxBreakMs) {
+    if (at - active.startedAt >= maxBreakMs) {
+      restore()
+      expired = Boolean(player) || at - lastMarkerAt <= markerGraceMs
+      return false
+    }
+
+    if (!player && at - lastMarkerAt > markerGraceMs) {
       restore()
       return false
     }
 
-    if (!marker && at - lastMarkerAt > markerGraceMs) {
+    if (player && (player.video !== active.video || player.container !== active.container)) {
+      const { startedAt } = active
       restore()
-      return false
+      active = suppress(player.container, player.video, startedAt)
     }
 
+    if (!active.cover.isConnected && active.container.isConnected) active.container.append(active.cover)
     updateCountdown(active.cover)
     return false
   }
 
-  function findMarker(): Element | undefined {
-    for (const selector of adMarkers) {
-      const found = doc.querySelector(selector)
-      if (found) return found
+  function findAdPlayer(): { container: HTMLElement, video: HTMLVideoElement } | undefined {
+    for (const marker of doc.querySelectorAll(adMarkerSelector)) {
+      if (!marker.getClientRects().length) continue
+      const container = marker.closest<HTMLElement>(playerSelector)
+      const video = container?.querySelector<HTMLVideoElement>('video')
+      if (container && video) return { container, video }
     }
     return undefined
   }
 
-  function suppress(): Suppressed | undefined {
-    const container = playerSelectors.reduce<HTMLElement | undefined>((found, selector) => found ?? (doc.querySelector(selector) as HTMLElement | null) ?? undefined, undefined)
-    const video = container?.querySelector('video') ?? doc.querySelector('video')
-    if (!container || !video) return undefined
-
+  function suppress(container: HTMLElement, video: HTMLVideoElement, startedAt: number): Suppressed {
     const wasMuted = video.muted
     video.muted = true
 
@@ -129,7 +138,7 @@ export function createTwitchAdSuppressor(doc: Document = document, now: () => nu
     container.append(cover)
     updateCountdown(cover)
 
-    return { video, wasMuted, container, previousPosition, cover, startedAt: now() }
+    return { video, wasMuted, container, previousPosition, cover, startedAt }
   }
 
   function restore(): void {
@@ -145,10 +154,11 @@ export function createTwitchAdSuppressor(doc: Document = document, now: () => nu
   }
 
   function updateCountdown(cover: HTMLElement): void {
-    const remaining = doc.querySelector(countdownSelector)?.textContent?.trim()
+    const remaining = cover.parentElement?.querySelector(countdownSelector)?.textContent?.trim()
     const line = cover.querySelector(`.${coverClassName}__remaining`)
     if (!line) return
-    line.textContent = remaining ? `Back in ${remaining}` : 'Back as soon as it ends'
+    const text = remaining ? `Back in ${remaining}` : 'Back as soon as it ends'
+    if (line.textContent !== text) line.textContent = text
   }
 
   return { update, restore, isSuppressing: () => Boolean(active) }
@@ -181,7 +191,7 @@ function buildCover(doc: Document): HTMLElement {
   ].join(';')
 
   const title = doc.createElement('div')
-  title.textContent = 'Twitch ad — muted and hidden'
+  title.textContent = 'Twitch ad muted and hidden'
 
   const remaining = doc.createElement('div')
   remaining.className = `${coverClassName}__remaining`

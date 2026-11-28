@@ -14,16 +14,18 @@ export interface PruneBridge {
   report: (count: number) => void
 }
 
-export function createPruneBridge(configSource: string, pruneSource: string): PruneBridge {
+export function createPruneBridge(configSource: string, pruneSource: string, initialEnabled = true, onConfig?: () => void): PruneBridge {
   // Default on: protection ships enabled, so early requests are pruned before
   // settings load. The isolated script flips this off when disabled/allowlisted.
-  let enabled = true
+  let enabled = initialEnabled
 
   window.addEventListener('message', (event) => {
     if (event.source !== window || event.origin !== window.location.origin) return
     const data = event.data as { source?: string, enabled?: unknown } | null
     if (!data || data.source !== configSource) return
-    if (typeof data.enabled === 'boolean') enabled = data.enabled
+    if (typeof data.enabled !== 'boolean') return
+    enabled = data.enabled
+    onConfig?.()
   })
 
   return {

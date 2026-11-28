@@ -7,7 +7,7 @@ import { grantBypass, pruneBypasses } from './bypass'
 import { curatedRuleSeeds, redirectRuleSeeds } from '../rules/static-rules'
 import { navigationHosts } from '../rules/navigation'
 import { buildHostRefreshRules, syncDynamicRules } from '../rules/dynamic-rules'
-import { addBlockedHosts, isBlockedHost, isBlockedRequest } from '../rules/blocked-hosts'
+import { isBlockedHost, isBlockedRequest, replaceRefreshedBlockedHosts } from '../rules/blocked-hosts'
 import { attributeBlockRule, hostOfUrlFilter } from '../rules/rule-attribution'
 import { hostnameFromUrl, siteMatches } from '../shared/domain'
 import { categoryForRequestType, estimateBytesSaved, formatBytes } from '../shared/metrics'
@@ -55,9 +55,7 @@ const filterSources = generatedNetworkHosts.sources.map(source => ({
  * reports ~30 distinct hosts and, after a few minutes, several hundred refused
  * requests. Showing the request count as "blocked on this page" read as an
  * absurd ad count; the distinct-host count is what a person means. The raw
- * count still drives the getMatchedRules reconciliation (which counts
- * requests) and the bytes-saved estimate (every refused request saves its
- * bytes), and the popup's per-row `×N` keeps the repeats visible.
+ * count feeds the bytes-saved estimate and the popup's per-row `×N`.
  */
 interface PageVisitState {
   content: number
@@ -65,7 +63,8 @@ interface PageVisitState {
   networkRaw: number
   url?: string
   loadedAt: number
-  networkCheckedAt: number
+  hasLiveNetwork?: true
+  matchedThrough?: number
 }
 
 const pageBadgeStats = new Map<number, PageVisitState>()
@@ -94,6 +93,8 @@ const cosmeticActivity = new Map<number, Map<string, number>>()
 // the most blocks. Session storage dies with the browser session, matching
 // the per-visit lifetime of these counters.
 const pageStatsStorageKey = 'pageBadgeStats'
+const matchedRuleSampleStorageKey = 'matchedRuleSampleAt'
+let matchedRuleSampleAt = 0
 const pageStatsPersistDelayMs = 500
 let pageStatsPersistTimer: ReturnType<typeof setTimeout> | undefined
 // Tabs opened by another tab (target=_blank clicks, scripted window.open that
@@ -114,14 +115,8 @@ const badgeRefreshTabs = new Set<number>()
 const badgeRefreshDelayMs = 400
 let badgeRefreshTimer: ReturnType<typeof setTimeout> | undefined
 const badgePollIntervalMs = 2_000
-// getMatchedRules is quota-limited (~20 calls/10min) and now only reconciles
-// what the live listeners miss, so the poll stays short: 5 ticks × 2s after
-// load catches stragglers without exhausting the quota during normal browsing.
+// The poll stays short after load to catch late network feedback.
 const badgePollMaxTicks = 5
-// webRequest/onRuleMatchedDebug move the network counter live; getMatchedRules
-// only backstops them, so the throttle can be generous — every spared call is
-// quota left for the pages that actually need reconciliation.
-const networkRefreshMinIntervalMs = 10_000
 let badgePollTimer: ReturnType<typeof setTimeout> | undefined
 let badgePollTabId: number | undefined
 let badgePollTicksLeft = 0
@@ -170,6 +165,7 @@ async function seedRefreshedHosts(): Promise<void> {
 
 function rememberRefreshRules(rules: chrome.declarativeNetRequest.Rule[]): void {
   const hosts: string[] = []
+  refreshHostsByRuleId.clear()
   for (const rule of rules) {
     if (rule.id < refreshRuleStartId || rule.id > refreshRuleEndId) continue
     const host = hostOfUrlFilter(rule.condition.urlFilter ?? '')
@@ -177,7 +173,7 @@ function rememberRefreshRules(rules: chrome.declarativeNetRequest.Rule[]): void 
     refreshHostsByRuleId.set(rule.id, host)
     hosts.push(host)
   }
-  addBlockedHosts(hosts)
+  replaceRefreshedBlockedHosts(hosts)
 }
 
 async function hydratePageBadgeStats(): Promise<void> {
@@ -185,7 +181,8 @@ async function hydratePageBadgeStats(): Promise<void> {
   if (!session) return
 
   try {
-    const stored = await session.get([pageStatsStorageKey, pageBlockLogStorageKey, pageBlockedHostsStorageKey])
+    const stored = await session.get([pageStatsStorageKey, pageBlockLogStorageKey, pageBlockedHostsStorageKey, matchedRuleSampleStorageKey])
+    if (typeof stored[matchedRuleSampleStorageKey] === 'number') matchedRuleSampleAt = stored[matchedRuleSampleStorageKey]
     const entries = stored[pageStatsStorageKey] as Record<string, PageVisitState> | undefined
     const storedLogs = stored[pageBlockLogStorageKey] as Record<string, PageBlockEntry[]> | undefined
     const storedHosts = stored[pageBlockedHostsStorageKey] as Record<string, string[]> | undefined
@@ -195,17 +192,8 @@ async function hydratePageBadgeStats(): Promise<void> {
       if (!Number.isInteger(tabId) || !state || typeof state !== 'object') continue
       if (tabsResetSinceWake.has(tabId)) continue
 
-      // Live events can land before hydration finishes; keep whichever side is
-      // ahead per field rather than letting the older snapshot erase them.
       const existing = pageBadgeStats.get(tabId)
-      pageBadgeStats.set(tabId, {
-        content: Math.max(existing?.content ?? 0, state.content ?? 0),
-        network: Math.max(existing?.network ?? 0, state.network ?? 0),
-        networkRaw: Math.max(existing?.networkRaw ?? 0, state.networkRaw ?? 0),
-        url: existing?.url ?? state.url,
-        loadedAt: Math.min(existing?.loadedAt ?? Number.POSITIVE_INFINITY, state.loadedAt ?? Number.POSITIVE_INFINITY),
-        networkCheckedAt: Math.max(existing?.networkCheckedAt ?? 0, state.networkCheckedAt ?? 0),
-      })
+      pageBadgeStats.set(tabId, Object.assign(existing ?? {}, state))
     }
 
     for (const [key, hosts] of Object.entries(storedHosts ?? {})) {
@@ -384,7 +372,7 @@ function ensurePageState(tabId: number, pageUrl?: string): PageVisitState | unde
   const existing = pageBadgeStats.get(tabId)
   if (existing) return existing
   if (!pageUrl || !hostnameFromUrl(pageUrl)) return undefined
-  const state: PageVisitState = { content: 0, network: 0, networkRaw: 0, url: pageUrl, loadedAt: Date.now(), networkCheckedAt: 0 }
+  const state: PageVisitState = { content: 0, network: 0, networkRaw: 0, url: pageUrl, loadedAt: Date.now() }
   pageBadgeStats.set(tabId, state)
   return state
 }
@@ -441,15 +429,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     current.url = changeInfo.url
     schedulePageStatsPersist()
   }
-  else if (changeInfo.status === 'loading' || changeInfo.url) {
+  else if (changeInfo.status === 'loading' || (changeInfo.url && changeInfo.url !== current?.url)) {
     if (!pageStatsHydrated) tabsResetSinceWake.add(tabId)
-    pageBadgeStats.set(tabId, { content: 0, network: 0, networkRaw: 0, url: changeInfo.url ?? tab.url, loadedAt: Date.now(), networkCheckedAt: 0 })
+    pageBadgeStats.set(tabId, { content: 0, network: 0, networkRaw: 0, url: changeInfo.url ?? tab.pendingUrl ?? tab.url, loadedAt: Date.now() })
     cosmeticActivity.delete(tabId)
     pageBlockLog.delete(tabId)
     pageBlockedHosts.delete(tabId)
     pageBlockedRequestIds.delete(tabId)
     schedulePageStatsPersist()
-    void updateBadge(tabId)
+    void updateBadge(tabId, false)
   }
 
   if (changeInfo.status === 'complete') {
@@ -505,6 +493,7 @@ chrome.declarativeNetRequest.onRuleMatchedDebug?.addListener((info) => {
   if (request.documentLifecycle === 'prerender') return
   const tabId = request.tabId
   if (tabId < 0) return
+  if (request.type === 'main_frame' && popupCandidates.has(tabId)) return
   if (!ensurePageState(tabId, request.type === 'main_frame' ? request.url : request.initiator)) return
   recordLiveNetworkBlock(tabId, request.requestId, request.type, request.url)
 })
@@ -531,6 +520,8 @@ const manuallyBlockedRequestTypes = new Set([
 
 function onRequestError(details: chrome.webRequest.OnErrorOccurredDetails): void {
   if (details.tabId < 0) return
+  const settings = cachedSettings ?? defaultSettings
+  if (!settings.enabled) return
   if (!isOurBlock(details)) return
 
   // frameId identifies the requesting frame, not the resource being loaded.
@@ -547,9 +538,6 @@ function onRequestError(details: chrome.webRequest.OnErrorOccurredDetails): void
     // Preserve direct navigations and offer a way through the blocked page.
     showBlockedNotice(details)
   }
-
-  const settings = cachedSettings ?? defaultSettings
-  if (!settings.enabled) return
 
   // A prerendered page's trackers belong to a page nobody is looking at yet;
   // crediting them to the visible tab inflated its badge, and the tally reset
@@ -568,10 +556,23 @@ function onRequestError(details: chrome.webRequest.OnErrorOccurredDetails): void
 }
 
 function recordLiveNetworkBlock(tabId: number, requestId: string | undefined, type: string, url: string): void {
+  const visit = pageBadgeStats.get(tabId)
+  if (!visit) return
+  if (!pageStatsHydrated && !tabsResetSinceWake.has(tabId)) {
+    void pageStatsHydration.then(() => {
+      if (pageBadgeStats.get(tabId) === visit) recordLiveNetworkBlock(tabId, requestId, type, url)
+    })
+    return
+  }
+
+  const settings = cachedSettings ?? defaultSettings
+  if (!settings.enabled || siteMatches(hostnameFromUrl(visit.url ?? ''), settings.allowedSites)) return
+
   const seen = pageBlockedRequestIds.get(tabId) ?? new Set<string>()
   if (!isNewBlockedRequest(seen, requestId, maxBlockedRequestIdsPerPage)) return
   pageBlockedRequestIds.set(tabId, seen)
 
+  visit.hasLiveNetwork = true
   addNetworkBlocks(tabId, 1, categoryForRequestType(type), hostnameFromUrl(url))
   scheduleBadgeRefresh(tabId)
 }
@@ -634,11 +635,10 @@ function handleBlockedPopupTab(details: chrome.webRequest.OnErrorOccurredDetails
 function isOurBlock(details: chrome.webRequest.OnErrorOccurredDetails): boolean {
   if (details.error !== 'net::ERR_BLOCKED_BY_CLIENT' && details.error !== 'NS_ERROR_ABORT') return false
 
-  if (isBlockedRequest(details.url, details.type)) return true
-
   const settings = cachedSettings ?? defaultSettings
-  return manuallyBlockedRequestTypes.has(details.type)
-    && siteMatches(hostnameFromUrl(details.url), settings.blockedSites)
+  if (manuallyBlockedRequestTypes.has(details.type) && siteMatches(hostnameFromUrl(details.url), settings.blockedSites)) return true
+  const request = details as typeof details & { originUrl?: string, documentUrl?: string }
+  return isBlockedRequest(details.url, details.type, details.initiator ?? request.originUrl ?? request.documentUrl)
 }
 
 // Redirect chains can raise more than one top-level error for what the user
@@ -772,9 +772,6 @@ async function refreshFilters(force = false): Promise<void> {
 
     const shipped = new Set(generatedNetworkHosts.hosts)
     const addRules = buildHostRefreshRules(hosts, { exclude: shipped })
-    addBlockedHosts(hosts)
-    refreshHostsByRuleId.clear()
-    rememberRefreshRules(addRules)
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules()
     const removeRuleIds = existing
@@ -783,6 +780,7 @@ async function refreshFilters(force = false): Promise<void> {
 
     if (!addRules.length && !removeRuleIds.length) return
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules })
+    rememberRefreshRules(addRules)
   }
   catch {
     // Ignore refresh failures; static and dynamic rules already loaded stay active.
@@ -825,6 +823,7 @@ async function handleMessage(message: RuntimeMessage, sender: chrome.runtime.Mes
       return getDashboard()
     }
     case 'record-blocks': {
+      await pageStatsHydration
       // Don't accrue stats while protection is off or on allow-listed sites,
       // so the numbers match reality. The allowlist check also keeps a page
       // from inflating its own stats with forged postMessage reports.
@@ -841,7 +840,10 @@ async function handleMessage(message: RuntimeMessage, sender: chrome.runtime.Mes
       if (sender.tab?.id !== undefined) {
         incrementPageContent(sender.tab.id, events.reduce((total, event) => total + event.count, 0), sender.tab.url)
         for (const event of events) {
-          const row = pageBlockRowForSource(event.source)
+          if (event.cosmetic) continue
+          const row = event.source === 'site'
+            ? { kind: event.category === 'media' ? 'video' : 'cosmetic', label: event.category === 'media' ? 'Video pre-roll' : 'Sponsored banner' } as const
+            : pageBlockRowForSource(event.source)
           if (row && event.count > 0) {
             logPageBlock(sender.tab.id, { ...row, count: event.count, at: event.occurredAt })
           }
@@ -859,6 +861,7 @@ async function handleMessage(message: RuntimeMessage, sender: chrome.runtime.Mes
       return true
     }
     case 'reset-stats':
+      pendingNetworkStats.clear()
       await resetStats()
       await updateBadge()
       return getDashboard()
@@ -882,10 +885,12 @@ async function handleMessage(message: RuntimeMessage, sender: chrome.runtime.Mes
 }
 
 async function getDashboard(): Promise<DashboardState> {
+  await pageStatsHydration
   const settings = await getSettings()
   const activeTab = await getActiveTabState(settings)
 
   if (activeTab?.tabId !== undefined) await refreshTabNetworkCount(activeTab.tabId)
+  await flushNetworkStats()
 
   return {
     settings,
@@ -906,55 +911,47 @@ async function getDashboard(): Promise<DashboardState> {
   }
 }
 
-// getMatchedRules shares one small quota (about 20 calls per 10 minutes) with
-// the badge reconciliation. Telemetry is diagnostics: the popup polls the
-// dashboard every 2s and the options page on demand, and computing it on each
-// call spent the whole quota within seconds, after which reconciliation never
-// ran again. One fresh reading a minute is plenty for a diagnostics row.
-const dnrTelemetryMaxAgeMs = 60_000
-let dnrTelemetryCache: { tabId?: number, at: number, value: DnrTelemetry } | undefined
+// One sample for all tabs and diagnostics. Chrome allows 20 calls per ten
+// minutes, so reserve a slot globally, including across worker restarts.
+const matchedRuleSampleIntervalMs = 35_000
+let matchedRuleSample: Promise<{ matches: chrome.declarativeNetRequest.MatchedRuleInfo[], checkedAt: string, reason?: string }> | undefined
 
-async function getDnrTelemetry(activeTabId?: number): Promise<DnrTelemetry> {
-  if (dnrTelemetryCache && dnrTelemetryCache.tabId === activeTabId && Date.now() - dnrTelemetryCache.at < dnrTelemetryMaxAgeMs)
-    return dnrTelemetryCache.value
-  const value = await readDnrTelemetry(activeTabId)
-  dnrTelemetryCache = { tabId: activeTabId, at: Date.now(), value }
-  return value
+async function getMatchedRuleSample(): Promise<Awaited<NonNullable<typeof matchedRuleSample>>> {
+  await pageStatsHydration
+  const now = Date.now()
+  if (now - matchedRuleSampleAt < matchedRuleSampleIntervalMs) {
+    return matchedRuleSample ?? {
+      matches: [],
+      checkedAt: new Date(matchedRuleSampleAt).toISOString(),
+      reason: 'Waiting for the next browser rule sample.',
+    }
+  }
+
+  matchedRuleSampleAt = now
+  const session = chrome.storage.session as chrome.storage.StorageArea | undefined
+  matchedRuleSample = (async () => {
+    const checkedAt = new Date(now).toISOString()
+    try {
+      await session?.set({ [matchedRuleSampleStorageKey]: now }).catch(() => {})
+      const result = await chrome.declarativeNetRequest.getMatchedRules({ minTimeStamp: now - 5 * 60_000 })
+      return { matches: result.rulesMatchedInfo, checkedAt }
+    }
+    catch (error) {
+      return { matches: [], checkedAt, reason: error instanceof Error ? error.message : String(error) }
+    }
+  })()
+  return matchedRuleSample
 }
 
-async function readDnrTelemetry(activeTabId?: number): Promise<DnrTelemetry> {
-  const checkedAt = new Date().toISOString()
-
-  try {
-    const minTimeStamp = Date.now() - 5 * 60 * 1000
-    const recent = await chrome.declarativeNetRequest.getMatchedRules({ minTimeStamp })
-    const active = activeTabId !== undefined
-      ? await chrome.declarativeNetRequest.getMatchedRules({ minTimeStamp, tabId: activeTabId })
-      : { rulesMatchedInfo: [] }
-
-    const rulesetHits: Record<string, number> = {}
-    for (const match of recent.rulesMatchedInfo) {
-      rulesetHits[match.rule.rulesetId] = (rulesetHits[match.rule.rulesetId] ?? 0) + 1
-    }
-
-    return {
-      available: true,
-      recentMatchedRules: recent.rulesMatchedInfo.length,
-      activeTabMatchedRules: active.rulesMatchedInfo.length,
-      rulesetHits,
-      checkedAt,
-    }
+async function getDnrTelemetry(activeTabId?: number): Promise<DnrTelemetry> {
+  const { matches, checkedAt, reason } = await getMatchedRuleSample()
+  const rulesetHits: Record<string, number> = {}
+  let activeTabMatchedRules = 0
+  for (const match of matches) {
+    if (match.tabId === activeTabId) activeTabMatchedRules += 1
+    rulesetHits[match.rule.rulesetId] = (rulesetHits[match.rule.rulesetId] ?? 0) + 1
   }
-  catch (error) {
-    return {
-      available: false,
-      recentMatchedRules: 0,
-      activeTabMatchedRules: 0,
-      rulesetHits: {},
-      checkedAt,
-      reason: error instanceof Error ? error.message : String(error),
-    }
-  }
+  return { available: reason === undefined, recentMatchedRules: matches.length, activeTabMatchedRules, rulesetHits, checkedAt, reason }
 }
 
 async function toggleSite(hostname: string, allowed: boolean): Promise<ExtensionSettings> {
@@ -977,7 +974,7 @@ async function toggleSite(hostname: string, allowed: boolean): Promise<Extension
   })
 }
 
-async function updateBadge(tabId?: number): Promise<void> {
+async function updateBadge(tabId?: number, sampleNetwork = true): Promise<void> {
   const settings = await getSettings()
   const activeTab = await getActiveTabState(settings)
   tabId ??= activeTab?.tabId
@@ -987,7 +984,7 @@ async function updateBadge(tabId?: number): Promise<void> {
     return
   }
 
-  if (tabId !== undefined) await refreshTabNetworkCount(tabId)
+  if (tabId !== undefined && sampleNetwork) await refreshTabNetworkCount(tabId)
   const tabDetails = tabId === undefined ? undefined : pageBadgeStats.get(tabId)
   const pageBlocked = pageVisitStats(tabId).blocked
   const hostname = tabDetails?.url ? hostnameFromUrl(tabDetails.url) : activeTab?.hostname
@@ -1045,7 +1042,7 @@ function incrementPageContent(tabId: number, count: number, url?: string): void 
   // in a delta that was never missing.
   const existing = pageBadgeStats.get(tabId)
   if (!existing) {
-    pageBadgeStats.set(tabId, { content: count, network: 0, networkRaw: 0, url, loadedAt: Date.now(), networkCheckedAt: 0 })
+    pageBadgeStats.set(tabId, { content: count, network: 0, networkRaw: 0, url, loadedAt: Date.now() })
   }
   else {
     existing.content += count
@@ -1055,48 +1052,29 @@ function incrementPageContent(tabId: number, count: number, url?: string): void 
 }
 
 /**
- * Backstop the live network counter with getMatchedRules (which reports our
- * own rules exactly, unlike the webRequest listener). Only the delta beyond
- * what the listeners already counted is folded in, so sources never sum.
+ * Use rule feedback on visits that haven't received live requests. A rule
+ * match has no request id or URL, so its totals cannot be safely combined
+ * with live request totals. Give the live listeners time to deliver first.
  */
 async function refreshTabNetworkCount(tabId: number): Promise<void> {
+  await pageStatsHydration
   const details = pageBadgeStats.get(tabId)
-  if (!details) return
+  if (!details || details.hasLiveNetwork) return
 
-  // getMatchedRules is quota-limited (~20/10min without extra allowance). updateBadge
-  // fires from many events, so throttle real calls per tab and reuse the last count
-  // in between — otherwise a burst exhausts the quota and the badge freezes.
-  const now = Date.now()
-  if (now - details.networkCheckedAt < networkRefreshMinIntervalMs) return
-  details.networkCheckedAt = now
+  const { matches } = await getMatchedRuleSample()
+  if (pageBadgeStats.get(tabId) !== details || details.hasLiveNetwork) return
 
-  try {
-    const matched = await chrome.declarativeNetRequest.getMatchedRules({ tabId, minTimeStamp: details.loadedAt })
-    // Only block rules count. Allow-all (allowlist, pause), document allows,
-    // SMS navigation allows, bypasses and script redirects all show up here
-    // too, and none of them is an ad that was blocked.
-    const settings = cachedSettings ?? defaultSettings
-    const context = { blockedSites: settings.blockedSites, refreshHosts: refreshHostsByRuleId }
-    const blocked = matched.rulesMatchedInfo
-      .map(match => attributeBlockRule(match.rule.ruleId, match.rule.rulesetId, context))
-      .filter((match): match is { host?: string } => match !== undefined)
-    // Against the RAW count: getMatchedRules reports requests, and the headline
-    // counter no longer does. Comparing it to the deduplicated number would
-    // read every retry the listeners already saw as a block they had missed.
-    const delta = Math.max(0, blocked.length - details.networkRaw)
-    if (delta > 0) {
-      // Matches the live listeners missed (e.g. while the worker was down, or
-      // on Safari, where this is the only network signal): fold them through
-      // the same funnel so lifetime stats stay in lockstep. The entry has no
-      // request URL, so the host comes from the rule that matched; that is
-      // what lets these move the headline (distinct hosts) and not only raw.
-      for (const entry of blocked.slice(-delta))
-        addNetworkBlocks(tabId, 1, 'other', entry.host)
-    }
-  }
-  catch {
-    // getMatchedRules can throw without the feedback permission or when quota is
-    // exceeded; keep the live counter so the badge still reflects what we have.
+  const settings = cachedSettings ?? defaultSettings
+  if (!settings.enabled || siteMatches(hostnameFromUrl(details.url ?? ''), settings.allowedSites)) return
+  const context = { blockedSites: settings.blockedSites, refreshHosts: refreshHostsByRuleId }
+  const cutoff = Date.now() - 1_000
+  const through = details.matchedThrough ?? details.loadedAt - 1
+  for (const match of matches) {
+    if (match.tabId !== tabId || match.timeStamp <= through || match.timeStamp > cutoff) continue
+    const entry = attributeBlockRule(match.rule.ruleId, match.rule.rulesetId, context)
+    if (!entry) continue
+    details.matchedThrough = Math.max(details.matchedThrough ?? through, match.timeStamp)
+    addNetworkBlocks(tabId, 1, 'other', entry.host)
   }
 }
 

@@ -25,7 +25,7 @@ Safari users launch the app once, then enable the extension in **Settings > Apps
 - MV3 `declarativeNetRequest` blocking with bundled static rules (14,000+) plus dynamic local rules for per-site allowlisting.
 - Pinned generated host rules from EasyList and AdGuard filter-list revisions, refreshed daily as dynamic rules between releases.
 - YouTube ad removal at the source (player/browse/Shorts responses), skip assist, non-skippable fast-forward, and anti-adblock pop-up dismissal.
-- X promoted-tweet removal at the source, and Twitch video-ad marker detection for saved-time stats.
+- X promoted-tweet removal at the source, Twitch display ad blocking, and muting for stitched Twitch ad breaks.
 - Pop-up and pop-under defusing, plus opt-in cookie-consent hiding.
 - Local-first stats for blocked ads, estimated data saved, and estimated video time saved, with compact Chrome cloud sync for fresh installs.
 - One-click reporting: if an ad slips through, the popup files a fully pre-filled GitHub issue with diagnostics and a page screenshot attached.

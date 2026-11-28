@@ -41,7 +41,7 @@ Content scripts handle the placements network rules cannot reach:
 - YouTube video ads are pruned at the source by a MAIN-world script that strips `adPlacements`/`adSlots`/`playerAds` from Innertube JSON on every path in — inline `ytInitialPlayerResponse`/`ytInitialData`, fetch and XHR responses for the ad-carrying endpoints, and same-origin iframe realms — so the real video plays with no pre/mid-roll; skip-button clicks and fast-forward remain as a safety net, and playback resumes on its own when an ad ends.
 - Pop-up/pop-under defusing: a MAIN-world script wraps `window.open` and blocks the abusive pattern (cross-origin opens from clicking non-interactive areas, gesture-less opens, floods) while allowing legit pop-ups (OAuth, share); blocked calls get a decoy window so the site doesn't retry.
 - Dismissal of YouTube's anti-adblock enforcement popup, restoring scroll and playback.
-- Twitch video-ad markers used to estimate saved time.
+- Twitch player markers used to mute and count stitched ad breaks.
 - Throttled mutation scans that tag hidden placements and catch late-loading video controls and markers.
 
 The goal is to remove interruptions immediately without brittle page-breaking media hacks. Cosmetic hiding is site-specific, ships with global and per-site kill switches, and never touches the player region or real content. See [Cosmetic Filtering](/architecture/cosmetic-filtering).

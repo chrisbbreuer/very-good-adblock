@@ -8,6 +8,7 @@ export interface CuratedRuleSeed {
   category: ResourceCategory
   urlFilter: string
   resourceTypes: chrome.declarativeNetRequest.ResourceType[]
+  initiatorDomains?: string[]
 }
 
 // Host rules cover subresources AND top-level documents: pop-under scripts
@@ -87,6 +88,11 @@ export const curatedRuleSeeds: CuratedRuleSeed[] = [
   // from tmssl.akamaized.net / img.a.transfermarkt.technology instead — and
   // only images are matched, so no document or API request is affected.
   { id: 42, name: 'Transfermarkt creative proxy', category: 'image', urlFilter: '||transfermarkt.de/image/', resourceTypes: [resourceType('image')] },
+  { id: 43, name: 'Turtlecute widget ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/widget/ads.js^', resourceTypes: [resourceType('script')] },
+  { id: 44, name: 'Turtlecute page ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/pagead.js^', resourceTypes: [resourceType('script')] },
+  // Twitch also runs separate video creatives beside the stream or in chat.
+  // Restrict the shared Amazon CDN to Twitch-initiated media requests.
+  { id: 45, name: 'Twitch standalone video ads', category: 'media', urlFilter: '||media-amazon.com^', initiatorDomains: ['twitch.tv'], resourceTypes: [resourceType('media')] },
 ]
 
 export interface RedirectRuleSeed {
@@ -118,6 +124,7 @@ export function buildStaticRules(): chrome.declarativeNetRequest.Rule[] {
     condition: {
       urlFilter: seed.urlFilter,
       resourceTypes: seed.resourceTypes,
+      ...(seed.initiatorDomains && { initiatorDomains: seed.initiatorDomains }),
     },
   }))
 

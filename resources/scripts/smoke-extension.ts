@@ -373,11 +373,15 @@ function youtubeFixture(): string {
 function twitchFixture(): string {
   return `
     <h1>Twitch fixture</h1>
-    <div class="player-ad-notice">Commercial break in progress</div>
-    <div class="commercial-break-in-progress">Ad 1 of 2</div>
-    <div data-a-target="video-ad-label">Advertisement</div>
-    <div data-a-target="video-ad-countdown">0:24</div>
-    <button aria-label="Leave feedback for this Ad">Feedback</button>
+    <div data-a-target="video-player">
+      <video></video>
+      <div class="player-ad-notice">Commercial break in progress</div>
+      <div class="commercial-break-in-progress">Ad 1 of 2</div>
+      <div data-a-target="video-ad-label">Advertisement</div>
+      <div data-a-target="video-ad-countdown">0:24</div>
+      <button aria-label="Leave feedback for this Ad">Feedback</button>
+    </div>
+    <div data-test-selector="sda-wrapper">Stream display ad</div>
   `
 }
 

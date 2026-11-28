@@ -16,9 +16,10 @@ describe('getMatchedRules attribution', () => {
     expect(attributeBlockRule(1, staticRuleset, context)).toEqual({ host: 'doubleclick.net' })
   })
 
-  it('keeps a curated path rule as a block without inventing a host', () => {
-    const pathSeed = curatedRuleSeeds.find(seed => !hostOfUrlFilter(seed.urlFilter))!
-    expect(attributeBlockRule(pathSeed.id, staticRuleset, context)).toEqual({ host: undefined })
+  it('attributes scoped and absolute path rules to their declared host', () => {
+    expect(hostOfUrlFilter(curatedRuleSeeds[10].urlFilter)).toBe('')
+    expect(attributeBlockRule(11, staticRuleset, context)).toEqual({ host: 'youtube.com' })
+    expect(attributeBlockRule(12, staticRuleset, context)).toEqual({ host: 'youtube.com' })
   })
 
   it('maps a generated rule id back to its host, in any ruleset chunk', () => {

@@ -36,6 +36,7 @@ async function background(
   const removed: number[] = []
   const navigated: Array<{ tabId: number, url?: string }> = []
   const session: Record<string, unknown> = {}
+  let matchedRulesCalls = 0
   const timers: Array<{ callback: () => void, delay: number }> = []
   const onChanged = event<[Record<string, chrome.storage.StorageChange>, string]>()
   const onMessage = event<[unknown, chrome.runtime.MessageSender, (response: unknown) => void]>()
@@ -58,7 +59,10 @@ async function background(
     webRequest: { onBeforeRequest, onErrorOccurred },
     declarativeNetRequest: {
       onRuleMatchedDebug,
-      async getMatchedRules() { return { rulesMatchedInfo: matches } },
+      async getMatchedRules() {
+        matchedRulesCalls += 1
+        return { rulesMatchedInfo: matches }
+      },
       async getDynamicRules() { return [] },
       async updateDynamicRules() {},
     },
@@ -90,6 +94,7 @@ async function background(
 
   return {
     removed, navigated,
+    get matchedRulesCalls() { return matchedRulesCalls },
     message(message: unknown, sender: chrome.runtime.MessageSender): Promise<{ ok: boolean, data?: unknown }> {
       return new Promise(resolve => onMessage.emit(message, sender, response => resolve(response as { ok: boolean, data?: unknown })))
     },
@@ -158,6 +163,20 @@ describe('embedded YouTube players', () => {
 })
 
 describe('page counts across a worker wake', () => {
+  it('deduplicates against restored hosts before crediting the request that woke the worker', async () => {
+    const browser = await background(defaultSettings, [], {
+      pageBadgeStats: { 2: { content: 3, network: 1, networkRaw: 4, url: 'https://publisher.example/article', loadedAt: 1 } },
+      pageBlockedHosts: { 2: ['doubleclick.net'] },
+    })
+
+    browser.fail('https://doubleclick.net/retry', 'script', { initiator: 'https://publisher.example', requestId: 'retry' })
+    browser.fail('https://r.stripe.com/telemetry', 'script', { initiator: 'https://publisher.example', requestId: 'new' })
+    await browser.releaseSession()
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(browser.stats(2)).toEqual(expect.objectContaining({ content: 3, network: 2, networkRaw: 6 }))
+  })
+
   it('starts the page a waking navigation opens from zero', async () => {
     const browser = await background(defaultSettings, [], {
       pageBadgeStats: { 2: { content: 3, network: 5, networkRaw: 9, url: 'https://old.example/', loadedAt: 1, networkCheckedAt: 0 } },
@@ -182,6 +201,23 @@ describe('page counts across a worker wake', () => {
     // Activity in other tabs triggers the persist that snapshots every tab.
     browser.open('https://stripe.com/')
     expect(browser.stats(7)).toEqual(expect.objectContaining({ content: 3, network: 5 }))
+  })
+})
+
+describe('rule feedback sampling', () => {
+  it('shares a single request across simultaneous diagnostics and multiple tabs', async () => {
+    const browser = await background()
+    browser.open('https://example.com/')
+    const dashboards = await Promise.all(Array.from({ length: 6 }, () => browser.message({ type: 'get-dashboard' }, {})))
+    expect(dashboards.every(dashboard => dashboard.ok)).toBe(true)
+    expect(browser.matchedRulesCalls).toBe(1)
+  })
+
+  it('does not spend another quota slot immediately after a worker wake', async () => {
+    const browser = await background(defaultSettings, [], { matchedRuleSampleAt: Date.now() })
+    await browser.releaseSession()
+    expect((await browser.message({ type: 'get-dashboard' }, {})).ok).toBe(true)
+    expect(browser.matchedRulesCalls).toBe(0)
   })
 })
 

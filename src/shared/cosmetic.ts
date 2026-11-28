@@ -1,3 +1,5 @@
+import { siteMatches } from './domain'
+import { turtlecuteHosts } from './site-ads'
 import type { BlockSource, ResourceCategory } from './types'
 
 /**
@@ -36,7 +38,11 @@ export const genericCosmetic: CosmeticGroup = {
     '[data-google-query-id]',
     '[aria-label="Advertisement"]',
     'amp-ad',
+    'amp-ad-custom',
+    'amp-embed[type="taboola"]',
     '[id^="taboola-"]',
+    '.outbrain-ad-slot',
+    '.outbrain-ad-units',
     'iframe[src*="googleads.g.doubleclick.net"]',
     // Ströer's slot library (transfermarkt.de, t-online.de, kicker.de and the
     // rest of the German publisher network). It reserves the slot box up front,
@@ -131,10 +137,13 @@ export const youtubeCosmetic: CosmeticGroup = {
  * They are detected for stats instead (see the content script). What remains
  * safe to hide are the ad-only affordances and the anti-adblock nag overlay.
  */
+export const twitchDisplayAdSelector = '[data-test-selector="sda-wrapper"]'
+
 export const twitchCosmetic: CosmeticGroup = {
   source: 'twitch',
   category: 'image',
   default: [
+    twitchDisplayAdSelector,
     // Ad-only buttons rendered beside display and stitched video ads.
     'button[aria-label="Leave feedback for this Ad"]',
     'button[aria-label="Learn more about this ad"]',
@@ -147,6 +156,13 @@ export const twitchCosmetic: CosmeticGroup = {
     // break. Opt-in: the darkness overlay classes are reused by other states.
     '.video-player__overlay .player-overlay-background--darkness-3',
   ],
+}
+
+export const turtlecuteCosmetic: CosmeticGroup = {
+  source: 'cosmetic',
+  category: 'other',
+  default: ['.textads'],
+  aggressive: [],
 }
 
 /**
@@ -213,6 +229,7 @@ export const consentCosmetic: CosmeticGroup = {
 }
 
 export interface CosmeticContext {
+  hostname?: string
   isYouTube: boolean
   isTwitch: boolean
   isX: boolean
@@ -244,6 +261,7 @@ export function activeCosmeticGroups(context: CosmeticContext): ActiveCosmeticGr
   if (context.isYouTube && context.youtubeEnhancements) groups.push(resolveGroup(youtubeCosmetic, context.aggressive))
   if (context.isTwitch && context.twitchEnhancements) groups.push(resolveGroup(twitchCosmetic, context.aggressive))
   if (context.isX) groups.push(resolveGroup(xCosmetic, context.aggressive))
+  if (context.hostname && siteMatches(context.hostname, turtlecuteHosts)) groups.push(resolveGroup(turtlecuteCosmetic, context.aggressive))
   if (context.cookieConsent) groups.push(resolveGroup(consentCosmetic, context.aggressive))
 
   return groups.filter(group => group.selectors.length > 0)

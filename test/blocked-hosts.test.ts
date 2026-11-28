@@ -1,9 +1,30 @@
 import { describe, expect, it } from 'bun:test'
 import generatedNetworkHosts from '../src/rules/generated/network-hosts.json'
-import { addBlockedHosts, isBlockedHost, isBlockedRequest } from '../src/rules/blocked-hosts'
+import { replaceRefreshedBlockedHosts, isBlockedHost, isBlockedRequest } from '../src/rules/blocked-hosts'
 import { isNavigationHost } from '../src/rules/navigation'
 
 describe('blocked-hosts matcher', () => {
+  it('recognizes the Turtlecute ad scripts without matching its application or lookalike paths', () => {
+    const host = 'https://adblock.turtlecute.org'
+    expect(isBlockedRequest(`${host}/js/widget/ads.js`, 'script')).toBe(true)
+    expect(isBlockedRequest(`${host}/js/pagead.js?v=2`, 'script')).toBe(true)
+    expect(isBlockedRequest(`${host}/js/pagead.json`, 'script')).toBe(false)
+    expect(isBlockedRequest(`${host}/js/index.js`, 'script')).toBe(false)
+    expect(isBlockedRequest(`${host}/js/widget/ads.js`, 'main_frame')).toBe(false)
+  })
+
+  it('does not treat a redirected SDK as blocked by a lower priority host rule', () => {
+    expect(isBlockedRequest('https://securepubads.g.doubleclick.net/tag/js/gpt.js', 'script')).toBe(false)
+  })
+
+  it('only matches standalone Amazon media creatives initiated by Twitch', () => {
+    const url = 'https://m.media-amazon.com/video/ad.mp4'
+    expect(isBlockedRequest(url, 'media', 'https://www.twitch.tv')).toBe(true)
+    expect(isBlockedRequest(url, 'media', 'https://www.twitch.tv.example.com')).toBe(false)
+    expect(isBlockedRequest(url, 'image', 'https://www.twitch.tv')).toBe(false)
+    expect(isBlockedRequest(url, 'media')).toBe(false)
+  })
+
   it('allows merchant SMS link documents while still recognizing their tracking requests', () => {
     for (const url of ['https://ruffwear.attn.tv/an9_JTRemUCA', 'https://ekster.attn.tv/a477mZJ3GAHl', 'https://attn.tv/link']) {
       expect(isBlockedRequest(url, 'main_frame')).toBe(false)
@@ -23,7 +44,7 @@ describe('blocked-hosts matcher', () => {
   })
 
   it('keeps document exceptions when host blocks are refreshed', () => {
-    addBlockedHosts(['ruffwear.attn.tv'])
+    replaceRefreshedBlockedHosts(['ruffwear.attn.tv'])
     expect(isBlockedRequest('https://ruffwear.attn.tv/an9_JTRemUCA', 'main_frame')).toBe(false)
     expect(isBlockedRequest('https://ruffwear.attn.tv/pixel', 'image')).toBe(true)
   })
@@ -79,13 +100,15 @@ describe('blocked-hosts matcher', () => {
 
   it('learns hosts added by the filter refresh', () => {
     expect(isBlockedHost('refresh-test.invalid')).toBe(false)
-    addBlockedHosts(['refresh-test.invalid'])
+    replaceRefreshedBlockedHosts(['refresh-test.invalid'])
     expect(isBlockedHost('refresh-test.invalid')).toBe(true)
     expect(isBlockedHost('sub.refresh-test.invalid')).toBe(true)
+    replaceRefreshedBlockedHosts([])
+    expect(isBlockedHost('refresh-test.invalid')).toBe(false)
   })
 
   it('never learns browser search providers as ad hosts', () => {
-    addBlockedHosts(['google.com', 'search.brave.com'])
+    replaceRefreshedBlockedHosts(['google.com', 'search.brave.com'])
 
     expect(isBlockedHost('google.com')).toBe(false)
     expect(isBlockedHost('www.google.com')).toBe(false)

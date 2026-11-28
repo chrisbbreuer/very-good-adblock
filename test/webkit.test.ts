@@ -94,7 +94,8 @@ describe('the WebKit target and library', () => {
 
   it('ships the content scripts as standalone user scripts', () => {
     const scripts = Object.fromEntries(webkitUserScripts({ dir }).map(script => [script.id, script]))
-    expect(Object.keys(scripts)).toEqual(['content', 'x-inpage', 'yt-inpage', 'yt-embed', 'popup-guard'])
+    expect(Object.keys(scripts)).toEqual(['content', 'x-inpage', 'site-inpage', 'yt-inpage', 'yt-embed', 'popup-guard'])
+    expect(scripts['site-inpage']).toMatchObject({ world: 'page', runAt: 'document-start', bridged: false, allFrames: false })
     expect(scripts['yt-inpage']).toMatchObject({ world: 'page', runAt: 'document-start', bridged: false, allFrames: true })
     // Embedded players: isolated, in subframes, and bridged for its config and counts.
     expect(scripts['yt-embed']).toMatchObject({ world: 'isolated', allFrames: true, bridged: true })

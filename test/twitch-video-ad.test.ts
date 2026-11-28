@@ -75,6 +75,7 @@ describe('Twitch stitched video ads', () => {
       expect(await view.evaluate<string | null>(`${cover}.parentElement.getAttribute('data-a-target')`)).toBe('video-player')
       expect(await view.evaluate<string>(`getComputedStyle(${cover}).pointerEvents`)).toBe('none')
       expect(await view.evaluate<string>(`${cover}.textContent`)).toContain('0:24')
+      await waitFor(view, `window.__adblockEvents.some(event => event.source === 'twitch' && event.category === 'media')`, 'first break counted')
 
       // Twitch re-renders the notice constantly; between renders no marker is in
       // the DOM at all. Ending the break there would unmute into the ad.
@@ -89,6 +90,11 @@ describe('Twitch stitched video ads', () => {
       expect(await view.evaluate<boolean>(muted)).toBe(false)
       // The player is handed back exactly as it was found.
       expect(await view.evaluate<string>(`document.querySelector('[data-a-target="video-player"]').style.position`)).toBe('')
+
+      await view.evaluate(`window.__startAdBreak()`)
+      await waitFor(view, `window.__adblockEvents.filter(event => event.source === 'twitch' && event.category === 'media').length === 2`, 'second break counted')
+      const breaks = await view.evaluate<unknown[]>(`window.__adblockEvents.filter(event => event.source === 'twitch' && event.category === 'media').map(({ count, bytesSaved, videoSecondsSaved }) => [count, bytesSaved, videoSecondsSaved])`)
+      expect(breaks).toEqual([[1, 0, 0], [1, 0, 0]])
       expect(errors).toEqual([])
     }
     finally {

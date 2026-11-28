@@ -1,5 +1,6 @@
 import generatedNetworkHosts from './generated/network-hosts.json'
 import { dynamicRuleStartId, refreshRuleEndId, refreshRuleStartId } from '../shared/constants'
+import { hostnameFromUrl } from '../shared/domain'
 import { curatedRuleSeeds } from './static-rules'
 
 /** The id Chrome reports for matches against rules added at runtime. */
@@ -26,13 +27,13 @@ export interface RuleAttributionContext {
  * "Continue anyway" bypasses and the script redirects. Counting those as
  * blocked requests inflated the reconciliation, so only block-action ranges
  * qualify. The entry carries no request URL, so the host comes from the rule
- * itself: every block rule we write is a single `||host^` filter.
+ * itself when it specifies a host or a path on a known host.
  */
 export function attributeBlockRule(ruleId: number, rulesetId: string, context: RuleAttributionContext): { host?: string } | undefined {
   if (rulesetId.startsWith(staticRulesetPrefix)) {
     if (ruleId >= 1 && ruleId <= curatedRuleSeeds.length) {
       const seed = curatedRuleSeeds.find(candidate => candidate.id === ruleId)
-      return { host: seed ? hostOfUrlFilter(seed.urlFilter) || undefined : undefined }
+      return { host: seed && hostOfCuratedFilter(seed.urlFilter) }
     }
 
     const generatedIndex = ruleId - curatedRuleSeeds.length - 1
@@ -52,6 +53,12 @@ export function attributeBlockRule(ruleId: number, rulesetId: string, context: R
       return { host: context.refreshHosts.get(ruleId) }
   }
 
+  return undefined
+}
+
+function hostOfCuratedFilter(filter: string): string | undefined {
+  if (filter.startsWith('||')) return filter.slice(2).split(/[\/^]/, 1)[0]
+  if (filter.startsWith('|')) return hostnameFromUrl(filter.slice(1)) || undefined
   return undefined
 }
 

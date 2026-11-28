@@ -1,7 +1,7 @@
 import generatedNetworkHosts from './generated/network-hosts.json'
-import { normalizeHostname } from '../shared/domain'
+import { hostnameFromUrl, normalizeHostname, siteMatches } from '../shared/domain'
 import { isProtectedSearchHost } from '../shared/search-navigation'
-import { curatedRuleSeeds } from './static-rules'
+import { curatedRuleSeeds, redirectRuleSeeds } from './static-rules'
 import { isNavigationHost } from './navigation'
 import { hostOfUrlFilter } from './rule-attribution'
 
@@ -17,6 +17,7 @@ import { hostOfUrlFilter } from './rule-attribution'
  * `||host^` urlFilter semantics of the rules themselves.
  */
 const blockedHosts = new Set<string>()
+let refreshedBlockedHosts = new Set<string>()
 const hostRuleRequestTypes = new Set([
   'main_frame',
   'script',
@@ -32,7 +33,7 @@ for (const host of generatedNetworkHosts.hosts) {
   if (host) blockedHosts.add(host)
 }
 
-for (const seed of curatedRuleSeeds) {
+for (const seed of curatedRuleSeeds.filter(seed => !seed.initiatorDomains)) {
   const host = hostOfUrlFilter(seed.urlFilter)
   if (host) blockedHosts.add(host)
 }
@@ -43,7 +44,7 @@ export function isBlockedHost(hostname: string): boolean {
   if (isProtectedSearchHost(current)) return false
 
   while (current) {
-    if (blockedHosts.has(current)) return true
+    if (blockedHosts.has(current) || refreshedBlockedHosts.has(current)) return true
     const dot = current.indexOf('.')
     if (dot < 0) return false
     current = current.slice(dot + 1)
@@ -59,7 +60,7 @@ export function isBlockedHost(hostname: string): boolean {
  * matcher mirrors our host rules and the small set of curated path rules,
  * including their resource-type scopes, before an error enters our stats.
  */
-export function isBlockedRequest(url: string, type: string): boolean {
+export function isBlockedRequest(url: string, type: string, initiator?: string): boolean {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -72,24 +73,30 @@ export function isBlockedRequest(url: string, type: string): boolean {
   // A cancellation by another extension must not make us close an SMS link.
   if (type === 'main_frame' && isNavigationHost(parsed.hostname)) return false
 
+  if (type === 'script' && redirectRuleSeeds.some(seed => matchesUrlFilter(parsed, seed.urlFilter))) return false
   if (hostRuleRequestTypes.has(type) && isBlockedHost(parsed.hostname)) return true
 
+  const initiatorHost = initiator ? hostnameFromUrl(initiator) : ''
   return curatedRuleSeeds.some(seed =>
     seed.resourceTypes.some(resourceType => String(resourceType) === type)
+    && (!seed.initiatorDomains || siteMatches(initiatorHost, seed.initiatorDomains))
     && matchesUrlFilter(parsed, seed.urlFilter),
   )
 }
 
 function matchesUrlFilter(url: URL, urlFilter: string): boolean {
   if (urlFilter.startsWith('||')) {
-    const caret = urlFilter.indexOf('^')
-    const value = urlFilter.slice(2, caret < 0 ? undefined : caret).toLowerCase()
+    const separator = urlFilter.endsWith('^')
+    const value = urlFilter.slice(2, separator ? -1 : undefined).toLowerCase()
     const slash = value.indexOf('/')
     const hostname = slash < 0 ? value : value.slice(0, slash)
     const path = slash < 0 ? '' : value.slice(slash)
-    const requestHostname = normalizeHostname(url.hostname)
+    const requestHostname = url.hostname.toLowerCase()
     const hostMatches = requestHostname === hostname || requestHostname.endsWith(`.${hostname}`)
-    return hostMatches && (!path || `${url.pathname}${url.search}`.toLowerCase().startsWith(path))
+    if (!hostMatches || !path) return hostMatches
+
+    const target = `${url.pathname}${url.search}`.toLowerCase()
+    return target.startsWith(path) && (!separator || !target[path.length] || /[^a-z\d_.%-]/.test(target[path.length]))
   }
 
   if (urlFilter.startsWith('|')) {
@@ -103,8 +110,6 @@ function matchesUrlFilter(url: URL, urlFilter: string): boolean {
  * Merge extra hosts (e.g. the scheduled filter refresh, which lands as dynamic
  * rules after the shipped set was built) into the lookup.
  */
-export function addBlockedHosts(hosts: readonly string[]): void {
-  for (const host of hosts) {
-    if (host && !isProtectedSearchHost(host)) blockedHosts.add(host.trim().toLowerCase())
-  }
+export function replaceRefreshedBlockedHosts(hosts: readonly string[]): void {
+  refreshedBlockedHosts = new Set(hosts.map(normalizeHostname).filter(host => host && !isProtectedSearchHost(host)))
 }

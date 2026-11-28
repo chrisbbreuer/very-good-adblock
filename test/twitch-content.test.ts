@@ -67,6 +67,7 @@ describe('cached Twitch content script fixture', () => {
       // "disable your ad blocker" nag overlay.
       expect(await isHidden('button[aria-label="Leave feedback for this Ad"]')).toBe(true)
       expect(await isHidden('.player-overlay-background')).toBe(true)
+      expect(await isHidden('[data-test-selector="sda-wrapper"]')).toBe(true)
 
       // The legacy display-ad container is no longer targeted (Twitch dropped it),
       // so we must not hide it — proves the modernized selectors don't over-reach.
@@ -83,7 +84,12 @@ describe('cached Twitch content script fixture', () => {
       expect(eventSources.has('twitch')).toBe(true)
       // The break is counted (a Twitch ad event in the media category) but
       // credits no saved time or video: the stitched ad still plays its length.
-      expect(events.some(event => event.source === 'twitch' && event.category === 'media')).toBe(true)
+      expect(events.filter(event => event.source === 'twitch' && event.category === 'media')).toEqual([
+        expect.objectContaining({ count: 1, bytesSaved: 0, videoSecondsSaved: 0 }),
+      ])
+      expect(events.filter(event => event.source === 'twitch' && event.cosmetic)).toEqual([
+        expect.objectContaining({ count: 1, bytesSaved: 0 }),
+      ])
       expect(eventSources.has('video')).toBe(false)
       expect(videoSecondsSaved).toBe(0)
     }
@@ -118,6 +124,7 @@ function twitchFixture(): string {
         </div>
         <div class="stream-display-ad__container">legacy display ad slot</div>
       </div>
+      <div data-test-selector="sda-wrapper">Stream display ad</div>
     </main>
   </body>
 </html>`

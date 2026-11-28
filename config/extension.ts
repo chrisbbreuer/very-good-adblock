@@ -1,5 +1,6 @@
 import type { ExtensionConfig } from '@stacksjs/browser-extension'
 import { defineExtension } from '@stacksjs/browser-extension'
+import { hdrezkaPlayerHosts, turtlecuteHosts } from '../src/shared/site-ads'
 
 /**
  * Very Good AdBlock — MV3 extension config.
@@ -140,6 +141,7 @@ Install the app, then enable Very Good AdBlock in Settings > Apps > Safari > Ext
   content: [
     { entry: 'src/content/index.ts', out: 'content.js', matches: ['http://*/*', 'https://*/*'], runAt: 'document_start' },
     { entry: 'src/content/x-inpage.ts', matches: ['*://x.com/*', '*://*.x.com/*', '*://twitter.com/*', '*://*.twitter.com/*'], runAt: 'document_start', world: 'MAIN' },
+    { entry: 'src/content/site-inpage.ts', matches: [...hdrezkaPlayerHosts, ...turtlecuteHosts].map(host => `*://*.${host}/*`), runAt: 'document_start', world: 'MAIN' },
     // All frames: YouTube players embedded in other sites are youtube.com or
     // youtube-nocookie.com (the privacy-enhanced host) iframes, and their ads
     // arrive in the same player responses this prunes.

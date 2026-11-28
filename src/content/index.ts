@@ -1,17 +1,18 @@
 import { isClickCatcherElement } from '../shared/click-catcher'
-import { popupBlockMessageSource, popupConfigMessageSource, twitchVideoAdMarkers, xConfigMessageSource, xPromotedLabels, xPruneMessageSource, ytConfigMessageSource, ytPruneMessageSource } from '../shared/constants'
-import { activeCosmeticGroups } from '../shared/cosmetic'
+import { popupBlockMessageSource, popupConfigMessageSource, siteConfigMessageSource, sitePruneMessageSource, xConfigMessageSource, xPromotedLabels, xPruneMessageSource, ytConfigMessageSource, ytPruneMessageSource } from '../shared/constants'
+import { activeCosmeticGroups, twitchDisplayAdSelector } from '../shared/cosmetic'
 import type { ActiveCosmeticGroup, CosmeticContext } from '../shared/cosmetic'
 import { hostnameFromUrl, siteMatches } from '../shared/domain'
 import { estimateBytesSaved, estimateVideoAdBytes, estimateVideoSecondsSaved } from '../shared/metrics'
+import { siteAdCategory } from '../shared/site-ads'
 import { defaultSettings } from '../shared/storage'
 import type { BlockEvent, BlockSource, ExtensionSettings, ResourceCategory, RuntimeResponse } from '../shared/types'
 import { createTwitchAdSuppressor } from './twitch-ads'
 import { createYouTubePlayerDefense } from './youtube-player'
 
 const hostname = hostnameFromUrl(location.href)
+const siteCategory = siteAdCategory(hostname)
 const seen = new WeakSet<Element>()
-const videoMarkersSeen = new WeakSet<Element>()
 const antiAdblockSeen = new WeakSet<Element>()
 const clickCatchersSeen = new WeakSet<Element>()
 const clickCatchersWatched = new WeakSet<Element>()
@@ -37,11 +38,13 @@ let scanDocumentOnNextSweep = false
 let xPruneActive = false
 let ytPruneActive = false
 let popupBlockActive = false
+let sitePruneActive = false
 // Settings load asynchronously, but the MAIN-world pop-up guard defaults to
 // blocking the moment it installs. Pop-ups defused in that gap would be lost to
 // stats, so buffer their count until start() settles the real toggle state.
 let settingsResolved = false
 let earlyPopupBlocks = 0
+let earlySiteBlocks = 0
 
 boot()
 
@@ -72,8 +75,8 @@ function onPruneMessage(event: MessageEvent): void {
   // The MAIN world is shared with the page, so treat counts as untrusted: cap
   // them (no real response carries hundreds of ads) and only record when the
   // feature is actually active, so allowlisted/disabled sites never accrue stats.
-  const count = Math.min(Number(data.count), maxPruneEventCount)
-  if (!Number.isFinite(count) || count <= 0) return
+  if (typeof data.count !== 'number' || !Number.isSafeInteger(data.count) || data.count <= 0) return
+  const count = Math.min(data.count, maxPruneEventCount)
 
   // Pop-up blocks are reported from the guard in every frame — including the
   // player iframe, which posts up to this top window — so they are not required
@@ -108,6 +111,15 @@ function onPruneMessage(event: MessageEvent): void {
     // never rendered — credit them as placements, not as watched video ads.
     queueEvent('youtube', 'other', count)
     scheduleEventFlush()
+  }
+  else if (data.source === sitePruneMessageSource && siteCategory) {
+    if (sitePruneActive) {
+      queueEvent('site', siteCategory, count, 0)
+      scheduleEventFlush()
+    }
+    else if (!settingsResolved) {
+      earlySiteBlocks = Math.min(earlySiteBlocks + count, maxPruneEventCount)
+    }
   }
 }
 
@@ -150,6 +162,12 @@ async function start(): Promise<void> {
     ytPruneActive = settings.enabled && !allowed && settings.youtubeEnhancements
     window.postMessage({ source: ytConfigMessageSource, enabled: ytPruneActive }, location.origin)
   }
+  if (siteCategory) {
+    sitePruneActive = settings.enabled && !allowed && (siteCategory === 'media' || cosmeticOn)
+    window.postMessage({ source: siteConfigMessageSource, enabled: sitePruneActive }, location.origin)
+    if (sitePruneActive && earlySiteBlocks > 0) queueEvent('site', siteCategory, earlySiteBlocks, 0)
+    earlySiteBlocks = 0
+  }
   // The pop-up guard runs on every site, so always tell it whether to act.
   popupBlockActive = settings.enabled && !allowed && settings.popupBlocking
   window.postMessage({ source: popupConfigMessageSource, enabled: popupBlockActive }, location.origin)
@@ -165,8 +183,8 @@ async function start(): Promise<void> {
 
   if (!settings.enabled || allowed) return
 
-  sweep(settings, [document])
   armPageWatchers(settings)
+  sweep(settings, [document])
 
   window.addEventListener('pagehide', disarmPageWatchers)
   // A page restored from the back/forward cache keeps this script alive, but
@@ -174,15 +192,20 @@ async function start(): Promise<void> {
   // YouTube auto-skip silently stopped on every back-navigation.
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return
-    sweep(settings, [document])
     armPageWatchers(settings)
+    sweep(settings, [document])
   })
 }
 
 function armPageWatchers(settings: ExtensionSettings): void {
   disarmPageWatchers()
   observer = new MutationObserver(mutations => scheduleSweep(settings, mutations))
-  observer.observe(document.documentElement, { childList: true, subtree: true })
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'id', 'src', 'href', 'aria-label', 'data-testid', 'data-ad-slot', 'data-ad-unit', 'data-google-query-id', 'data-test-selector'],
+  })
 
   // YouTube toggles the skip button's visibility via class/attribute changes that
   // don't fire our childList observer, so poll the ad state directly. This makes
@@ -195,7 +218,7 @@ function armPageWatchers(settings: ExtensionSettings): void {
   // and a stream that is otherwise still can leave the cover up waiting for a
   // mutation that never comes. The poll takes it off on its own.
   if (settings.twitchEnhancements && isTwitch()) {
-    twitchAdTimer = window.setInterval(() => twitchAds.update(), twitchAdPollMs)
+    twitchAdTimer = window.setInterval(handleTwitchVideoAds, twitchAdPollMs)
   }
 }
 
@@ -213,6 +236,7 @@ function disarmPageWatchers(): void {
 /** Default-tier groups assuming enhancements on, for the pre-settings inject. */
 function provisionalGroups(): ActiveCosmeticGroup[] {
   return activeCosmeticGroups({
+    hostname,
     isYouTube: isYouTube(),
     isTwitch: isTwitch(),
     isX: isX(),
@@ -245,6 +269,7 @@ async function loadSettings(): Promise<ExtensionSettings> {
 
 function cosmeticContext(settings: ExtensionSettings): CosmeticContext {
   return {
+    hostname,
     isYouTube: isYouTube(),
     isTwitch: isTwitch(),
     isX: isX(),
@@ -304,7 +329,7 @@ function sweep(settings: ExtensionSettings, roots: readonly SelectorRoot[]): voi
 
   if (settings.youtubeEnhancements && isYouTube()) handleYouTubeAds()
 
-  if (settings.twitchEnhancements && isTwitch()) handleTwitchVideoAds(roots)
+  if (settings.twitchEnhancements && isTwitch()) handleTwitchVideoAds()
   else twitchAds.restore()
 
   scheduleEventFlush()
@@ -458,33 +483,49 @@ type SelectorRoot = Document | Element
  * selector for per-page diagnostics and the blocked-count metric.
  */
 function countHiddenPlacements(roots: readonly SelectorRoot[]): void {
-  let hidConsent = false
+  const candidates = new Map<Element, { selector: string, group: ActiveCosmeticGroup }>()
   for (const group of cosmeticGroups) {
     for (const selector of group.selectors) {
       for (const root of roots) {
         for (const element of queryAllSafe(root, selector)) {
-          if (seen.has(element)) continue
-          seen.add(element)
-          // One ad, one count. Ad markup nests (a GPT slot wraps a container
-          // wrapping an iframe; an AdSense <ins> wraps its iframe; a YouTube
-          // feed cell wraps its ad renderer), and several selectors match the
-          // layers, so each layer used to count as another ad. Whichever layer
-          // is reached first counts; the others are tagged and skipped,
-          // whatever order the selectors run in.
-          const nested = isInsideHiddenPlacement(element)
-          element.setAttribute('data-adblock-hidden', 'true')
-          if (nested) continue
-          selectorHits.set(selector, (selectorHits.get(selector) ?? 0) + 1)
-          queueEvent(group.source, group.category)
-          if (group.source === 'consent') hidConsent = true
+          if (!seen.has(element) && !candidates.has(element)) candidates.set(element, { selector, group })
         }
       }
     }
   }
 
+  let hidConsent = false
+  for (const [element, { selector, group }] of candidates) {
+    if (getComputedStyle(element).display !== 'none') {
+      candidates.delete(element)
+    }
+    else if (group.source === 'twitch' && selector !== twitchDisplayAdSelector) {
+      // Feedback buttons and overlays are UI for a break we count at the player.
+      seen.add(element)
+      candidates.delete(element)
+    }
+  }
+  for (const [element, { selector, group }] of candidates) {
+    if (isInsideHiddenPlacement(element) || hasMatchingParent(element, candidates)) continue
+    selectorHits.set(selector, (selectorHits.get(selector) ?? 0) + 1)
+    queueEvent(group.source, group.category, 1, 0, 0, true)
+    if (group.source === 'consent') hidConsent = true
+  }
+  for (const element of candidates.keys()) {
+    seen.add(element)
+    element.setAttribute('data-adblock-hidden', 'true')
+  }
+
   // Consent overlays usually scroll-lock the page; once we hide one, undo the lock
   // so the page stays usable.
   if (hidConsent) restoreConsentScroll()
+}
+
+function hasMatchingParent(element: Element, candidates: ReadonlyMap<Element, unknown>): boolean {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (candidates.has(parent)) return true
+  }
+  return false
 }
 
 /** Whether an ancestor or descendant was already counted as a hidden placement. */
@@ -553,41 +594,12 @@ function isPromotedTweet(article: Element): boolean {
   return false
 }
 
-/**
- * Twitch re-renders its ad markers constantly during a break (the countdown
- * ticks every second) and each re-render is a NEW element, so element identity
- * alone can't dedupe them. Credit at most one video ad per window while fresh
- * markers keep appearing — roughly one 15–30 s ad per half minute of break.
- */
-const twitchVideoCreditWindowMs = 30_000
-let lastTwitchVideoCreditAt = 0
 const twitchAds = createTwitchAdSuppressor()
 
-function handleTwitchVideoAds(roots: readonly SelectorRoot[]): void {
-  // Mute and cover the player for the length of the break. The stitched ad is
-  // the stream itself, so this is suppression, not removal — see twitch-ads.ts.
-  twitchAds.update()
-
-  let freshMarker = false
-  for (const selector of twitchVideoAdMarkers) {
-    for (const root of roots) {
-      for (const marker of queryAllSafe(root, selector)) {
-        if (videoMarkersSeen.has(marker)) continue
-        videoMarkersSeen.add(marker)
-        freshMarker = true
-      }
-    }
-  }
-
-  // Counted, but credited nothing. Twitch stitches the ad into the stream
-  // itself, so muting and covering it saves no bandwidth and no time (the
-  // break still runs its length; see twitch-ads.ts). It used to claim 2.5 MB
-  // and 15 s of "video time saved" per window, under "Video skips".
-  const now = Date.now()
-  if (freshMarker && now - lastTwitchVideoCreditAt >= twitchVideoCreditWindowMs) {
-    lastTwitchVideoCreditAt = now
-    queueEvent('twitch', 'media', 1, 0, 0)
-  }
+function handleTwitchVideoAds(): void {
+  if (!twitchAds.update()) return
+  queueEvent('twitch', 'media', 1, 0, 0)
+  scheduleEventFlush()
 }
 
 function queryAllSafe(root: SelectorRoot, selector: string): Element[] {
@@ -602,8 +614,8 @@ function queryAllSafe(root: SelectorRoot, selector: string): Element[] {
   }
 }
 
-function queueEvent(source: BlockSource, category: ResourceCategory, count = 1, bytesSaved = estimateBytesSaved(category, count), videoSecondsSaved = 0): void {
-  const key = `${source}:${category}`
+function queueEvent(source: BlockSource, category: ResourceCategory, count = 1, bytesSaved = estimateBytesSaved(category, count), videoSecondsSaved = 0, cosmetic?: true): void {
+  const key = cosmetic ? `${source}:${category}:cosmetic` : `${source}:${category}`
   const existing = pending.get(key)
   if (existing) {
     existing.count += count
@@ -620,21 +632,29 @@ function queueEvent(source: BlockSource, category: ResourceCategory, count = 1, 
     count,
     bytesSaved,
     videoSecondsSaved,
+    cosmetic,
     occurredAt: new Date().toISOString(),
   })
 }
 
 function collectMutationRoots(mutations: MutationRecord[]): boolean {
   for (const mutation of mutations) {
+    if (mutation.type === 'attributes' && mutation.target instanceof Element) {
+      const target = mutation.target
+      if (!seen.has(target)) pendingRoots.add(target)
+      // A changed descendant can make an existing wrapper match :has().
+      const wrapper = target.closest('ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-reel-shelf-renderer, ytd-popup-container, .player-overlay-background, [data-testid="trend"]')
+      if (wrapper && !seen.has(wrapper)) pendingRoots.add(wrapper)
+    }
     for (const node of mutation.addedNodes) {
       if (!(node instanceof Element) || seen.has(node)) continue
 
       pendingRoots.add(node)
-      if (pendingRoots.size > maxPendingRoots) {
-        pendingRoots.clear()
-        scanDocumentOnNextSweep = true
-        return true
-      }
+    }
+    if (pendingRoots.size > maxPendingRoots) {
+      pendingRoots.clear()
+      scanDocumentOnNextSweep = true
+      return true
     }
   }
 

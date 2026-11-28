@@ -5,6 +5,7 @@ export function sourceLabel(source: string): string | undefined {
   if (source === 'twitch') return 'Twitch ads'
   if (source === 'youtube') return 'YouTube placements'
   if (source === 'cosmetic') return 'Hidden placements'
+  if (source === 'site') return 'Site-specific ads'
   if (source === 'consent') return 'Cookie banners'
   if (source === 'popup') return 'Pop-ups'
   if (source === 'x') return 'X promoted'

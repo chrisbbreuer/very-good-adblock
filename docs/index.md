@@ -36,7 +36,7 @@ Very Good AdBlock exists because I was tired of running into new popups, intrusi
 
 - Ads and placements blocked today and over the lifetime of the extension.
 - Estimated data saved from blocked resource categories.
-- Estimated minutes saved from skipped YouTube video ads and muted Twitch ad breaks.
+- Estimated minutes saved from skipped YouTube video ads. Twitch records one block per muted break with zero minutes saved.
 - Compact daily history and top-site rollups synced through Chrome.
 
 ## What To Read First

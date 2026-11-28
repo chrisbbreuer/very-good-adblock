@@ -1,6 +1,6 @@
 export type ResourceCategory = 'document' | 'script' | 'image' | 'media' | 'stylesheet' | 'xhr' | 'font' | 'other'
 
-export type BlockSource = 'dnr' | 'twitch' | 'video' | 'manual' | 'cosmetic' | 'youtube' | 'x' | 'consent' | 'popup'
+export type BlockSource = 'dnr' | 'twitch' | 'video' | 'manual' | 'cosmetic' | 'youtube' | 'x' | 'consent' | 'popup' | 'site'
 
 /** Ids for the one-time popup notices tracked by `isNoticeDismissed`. */
 export type NoticeId = 'safari-site-access'
@@ -50,6 +50,7 @@ export interface BlockEvent {
   count: number
   bytesSaved?: number
   videoSecondsSaved?: number
+  cosmetic?: true
   occurredAt: string
 }
 
