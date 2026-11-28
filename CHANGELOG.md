@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/chrisbbreuer/very-good-adblock/compare/v0.4.0...v0.4.1)
+
+## 🐛 Bug Fixes
+
+- block exact ad script URLs in Safari ([a1121dc](https://github.com/chrisbbreuer/very-good-adblock/commit/a1121dc)) _(by Chris Breuer)_
+- improve ad detection and block counts ([9886d39](https://github.com/chrisbbreuer/very-good-adblock/commit/9886d39)) _(by Chris Breuer)_
+
+## 🔧 Chores
+
+- **deps**: stacks 0.75.628 ([81baa59](https://github.com/chrisbbreuer/very-good-adblock/commit/81baa59)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/chrisbbreuer/very-good-adblock/compare/v0.3.7...v0.4.0)
 
 ## ✨ Features
