@@ -87,7 +87,8 @@ export function isBlockedRequest(url: string, type: string, initiator?: string):
 function matchesUrlFilter(url: URL, urlFilter: string): boolean {
   if (urlFilter.startsWith('||')) {
     const separator = urlFilter.endsWith('^')
-    const value = urlFilter.slice(2, separator ? -1 : undefined).toLowerCase()
+    const end = urlFilter.endsWith('|')
+    const value = urlFilter.slice(2, separator || end ? -1 : undefined).toLowerCase()
     const slash = value.indexOf('/')
     const hostname = slash < 0 ? value : value.slice(0, slash)
     const path = slash < 0 ? '' : value.slice(slash)
@@ -96,6 +97,7 @@ function matchesUrlFilter(url: URL, urlFilter: string): boolean {
     if (!hostMatches || !path) return hostMatches
 
     const target = `${url.pathname}${url.search}`.toLowerCase()
+    if (end) return target === path
     return target.startsWith(path) && (!separator || !target[path.length] || /[^a-z\d_.%-]/.test(target[path.length]))
   }
 

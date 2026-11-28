@@ -88,11 +88,15 @@ export const curatedRuleSeeds: CuratedRuleSeed[] = [
   // from tmssl.akamaized.net / img.a.transfermarkt.technology instead — and
   // only images are matched, so no document or API request is affected.
   { id: 42, name: 'Transfermarkt creative proxy', category: 'image', urlFilter: '||transfermarkt.de/image/', resourceTypes: [resourceType('image')] },
-  { id: 43, name: 'Turtlecute widget ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/widget/ads.js^', resourceTypes: [resourceType('script')] },
-  { id: 44, name: 'Turtlecute page ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/pagead.js^', resourceTypes: [resourceType('script')] },
+  // WebKit's DNR translator interprets ^ as a character, so bare script URLs
+  // need an end anchor. Separate rules also cover query-string variants.
+  { id: 43, name: 'Turtlecute widget ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/widget/ads.js|', resourceTypes: [resourceType('script')] },
+  { id: 44, name: 'Turtlecute page ad script', category: 'script', urlFilter: '||adblock.turtlecute.org/js/pagead.js|', resourceTypes: [resourceType('script')] },
   // Twitch also runs separate video creatives beside the stream or in chat.
   // Restrict the shared Amazon CDN to Twitch-initiated media requests.
   { id: 45, name: 'Twitch standalone video ads', category: 'media', urlFilter: '||media-amazon.com^', initiatorDomains: ['twitch.tv'], resourceTypes: [resourceType('media')] },
+  { id: 46, name: 'Turtlecute widget ad script with query', category: 'script', urlFilter: '||adblock.turtlecute.org/js/widget/ads.js?', resourceTypes: [resourceType('script')] },
+  { id: 47, name: 'Turtlecute page ad script with query', category: 'script', urlFilter: '||adblock.turtlecute.org/js/pagead.js?', resourceTypes: [resourceType('script')] },
 ]
 
 export interface RedirectRuleSeed {

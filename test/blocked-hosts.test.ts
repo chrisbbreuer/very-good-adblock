@@ -7,8 +7,11 @@ describe('blocked-hosts matcher', () => {
   it('recognizes the Turtlecute ad scripts without matching its application or lookalike paths', () => {
     const host = 'https://adblock.turtlecute.org'
     expect(isBlockedRequest(`${host}/js/widget/ads.js`, 'script')).toBe(true)
+    expect(isBlockedRequest(`${host}/js/widget/ads.js?v=2`, 'script')).toBe(true)
+    expect(isBlockedRequest(`${host}/js/pagead.js`, 'script')).toBe(true)
     expect(isBlockedRequest(`${host}/js/pagead.js?v=2`, 'script')).toBe(true)
     expect(isBlockedRequest(`${host}/js/pagead.json`, 'script')).toBe(false)
+    expect(isBlockedRequest(`${host}/js/pagead.js/player.js`, 'script')).toBe(false)
     expect(isBlockedRequest(`${host}/js/index.js`, 'script')).toBe(false)
     expect(isBlockedRequest(`${host}/js/widget/ads.js`, 'main_frame')).toBe(false)
   })
