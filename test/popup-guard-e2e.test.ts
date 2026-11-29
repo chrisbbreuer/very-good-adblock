@@ -113,6 +113,81 @@ describe('popup guard end-to-end navigation', () => {
     expect(opened[0].location.href).toBe(surveyUrl)
     expect(opened[0].opener).toBeNull()
   })
+
+  it('lets a trusted Stripe Apple Pay button open the Apple code window once', async () => {
+    const guardScript = await buildGuardScript()
+    const paymentUrl = 'https://pay.apple.com/applepaycode?data=fixture-encoded-data'
+    const paymentTarget = 'apple-pay-code'
+    const features = 'width=640,height=617,toolbar=no,menubar=no'
+    const activation = { isActive: true }
+    const window = new Window({ url: 'https://checkout.stripe.com/c/pay/cs_test_fixture' })
+    const opened: Array<[string, string | undefined, string | undefined]> = []
+    Object.defineProperty(window.navigator, 'userActivation', { value: activation })
+    window.open = (url, target, options) => {
+      if (url !== undefined) opened.push([String(url), target, options])
+      return window
+    }
+    installGuard(window, guardScript)
+    window.document.body!.innerHTML = '<button id="other">Other action</button><apple-pay-button><span>Apple Pay</span></apple-pay-button>'
+    const other = window.document.querySelector('#other')!
+    const wallet = window.document.querySelector('apple-pay-button span')!
+    const click = (element: typeof wallet, trusted: boolean): void => {
+      const event = new window.MouseEvent('click', { bubbles: true })
+      Object.defineProperty(event, 'isTrusted', { value: trusted })
+      element.dispatchEvent(event)
+    }
+    // A few legitimate opens have spent the ordinary budget before checkout.
+    other.addEventListener('click', () => window.open('https://checkout.stripe.com/help', '_blank'))
+    for (let index = 0; index < 3; index++) click(other, true)
+    opened.length = 0
+
+    wallet.addEventListener('click', () => {
+      window.open('https://ads.example/applepaycode?data=fixture-encoded-data', paymentTarget, features)
+      window.open('https://pay.apple.com/elsewhere?data=fixture-encoded-data', paymentTarget, features)
+      window.open('https://pay.apple.com/applepaycode', paymentTarget, features)
+      window.open(paymentUrl, '_blank', features)
+      window.open(paymentUrl, paymentTarget, features)
+      window.open(paymentUrl, paymentTarget, features)
+    })
+
+    click(wallet, false)
+    activation.isActive = false
+    click(wallet, true)
+    expect(opened).toEqual([])
+    activation.isActive = true
+    click(wallet, true)
+    expect(opened).toEqual([[paymentUrl, paymentTarget, features]])
+    click(wallet, true)
+    expect(opened).toEqual([[paymentUrl, paymentTarget, features], [paymentUrl, paymentTarget, features]])
+  })
+
+  it.each([
+    ['https://buy.stripe.com/test_fixture', true],
+    ['https://js.stripe.com/v3/checkout-frame.html', true],
+    ['https://elements.js.stripe.com/v3/checkout-frame.html', true],
+    ['https://checkout.stripe.com.lookalike.example/c/pay', false],
+    ['http://checkout.stripe.com/c/pay', false],
+  ])('scopes the Apple Pay popup exception to Stripe payment pages (%s)', async (page, shouldOpen) => {
+    const guardScript = await buildGuardScript()
+    const window = new Window({ url: page })
+    const opened: string[] = []
+    Object.defineProperty(window.navigator, 'userActivation', { value: { isActive: true } })
+    if (new URL(page).hostname.endsWith('js.stripe.com'))
+      Object.defineProperty(window, 'top', { value: new Window({ url: 'https://merchant.example/checkout' }) })
+    window.open = (url) => {
+      if (url !== undefined) opened.push(String(url))
+      return window
+    }
+    installGuard(window, guardScript)
+    window.document.body!.innerHTML = '<apple-pay-button></apple-pay-button>'
+    const wallet = window.document.querySelector('apple-pay-button')!
+    const paymentUrl = 'https://pay.apple.com/applepaycode?data=fixture-encoded-data'
+    wallet.addEventListener('click', () => window.open(paymentUrl, 'apple-pay-code'))
+    const event = new window.MouseEvent('click', { bubbles: true })
+    Object.defineProperty(event, 'isTrusted', { value: true })
+    wallet.dispatchEvent(event)
+    expect(opened).toEqual(shouldOpen ? [paymentUrl] : [])
+  })
 })
 
 async function buildGuardScript(): Promise<string> {

@@ -65,8 +65,9 @@ function installPopupGuard(): void {
   let gestureDeclared: string[] = []
   let gestureElement: Element | null = null
   let gestureCaughtByLid = false
+  let gestureTrustedClick = false
   let gestureOpens = 0
-  let trustedAnchorOpenConsumed = true
+  let trustedOpenConsumed = true
   const gestureEvents = ['pointerdown', 'mousedown', 'click', 'keydown', 'touchstart']
   const gestureStartEvents = new Set(['pointerdown', 'touchstart', 'keydown'])
   for (const type of gestureEvents) {
@@ -79,6 +80,7 @@ function installPopupGuard(): void {
       gestureIsolationFeatures = info.isolationFeatures
       gestureDeclared = info.declared
       gestureElement = event.target instanceof Element ? event.target : null
+      gestureTrustedClick = event.isTrusted && type === 'click'
       // Measured as the events arrive rather than when the pop-up is decided:
       // these scripts tear the lid out of the document and build a fresh one
       // during the very gesture they harvest, and a detached element reports
@@ -89,7 +91,7 @@ function installPopupGuard(): void {
       const lid = gestureElement !== null && caughtByClickCatcher(gestureElement)
       gestureCaughtByLid = gestureStartEvents.has(type) ? lid : gestureCaughtByLid || lid
       gestureOpens = 0
-      trustedAnchorOpenConsumed = false
+      trustedOpenConsumed = false
     }, { capture: true, passive: true })
   }
 
@@ -133,16 +135,21 @@ function installPopupGuard(): void {
     const declaredLinkNavigation = gestureKind === 'anchor'
       && (matchesUrl(url, gestureHref) || isPageOwnedRedirectTo(url, gestureHref))
     const isolatedBlankLink = blankTargetFromAnchor && openerIsolated
-    // A real anchor gets one guaranteed open for the URL (or isolated blank
-    // context) it declared. This keeps rapid UI activity elsewhere on the page
-    // from exhausting the generic pop-up flood budget before the user's click.
-    const trustedAnchorOpen = !trustedAnchorOpenConsumed
-      && (declaredLinkNavigation || isolatedBlankLink)
+    const applePayOpen = browserActivated && gestureTrustedClick
+      && now - gestureAt < gestureWindowMs && !gestureCaughtByLid
+      && matchesStripeApplePayWindow(url, effectiveTarget, gestureElement)
+    // Preserve one open for the user's chosen destination even if the generic
+    // pop-up budget is spent.
+    const trustedOpen = !trustedOpenConsumed
+      && (declaredLinkNavigation || isolatedBlankLink || applePayOpen)
 
     let allow: boolean
     if (!withGesture) {
       // No user gesture at all — a timer-driven pop-under.
       allow = false
+    }
+    else if (applePayOpen) {
+      allow = trustedOpen
     }
     else if (gestureKind === 'anchor') {
       // Clicking a link: only allow the pop-up if it goes where the link points
@@ -190,14 +197,14 @@ function installPopupGuard(): void {
 
     // Never let a flood through, whatever the gesture was (a couple of legit
     // pop-ups in a row is fine; a burst is the pop-under signature).
-    if (floodSpent && !trustedAnchorOpen) allow = false
+    if (floodSpent && !trustedOpen) allow = false
 
     if (!allow) {
       reportBlock()
       return decoyWindow()
     }
 
-    if (trustedAnchorOpen) trustedAnchorOpenConsumed = true
+    if (trustedOpen) trustedOpenConsumed = true
     recentOpens.push(now)
     return originalOpen.call(window, url as string, effectiveTarget, effectiveFeatures)
   }
@@ -462,6 +469,28 @@ function reportBlock(): void {
   }
   catch {
     // Cross-origin restrictions on window.top — the block still happened.
+  }
+}
+
+/** Apple's web SDK opens a named code window and communicates with its opener. */
+function matchesStripeApplePayWindow(url: string | URL | undefined, target: string | undefined, clicked: Element | null): boolean {
+  if (target !== 'apple-pay-code' || url == null || !clicked) return false
+  const { protocol, hostname, port } = window.location
+  if (protocol !== 'https:' || port || (hostname !== 'checkout.stripe.com' && hostname !== 'buy.stripe.com'
+    && hostname !== 'js.stripe.com' && !hostname.endsWith('.js.stripe.com'))) return false
+
+  if (!clicked.closest('apple-pay-button')) {
+    const control = clicked.closest('button, [role="button"]')
+    if (!control || !/\bApple Pay\b/i.test(control.getAttribute('aria-label') ?? control.textContent ?? '')) return false
+  }
+
+  try {
+    const payment = new URL(String(url))
+    return payment.origin === 'https://pay.apple.com' && payment.pathname === '/applepaycode'
+      && !payment.username && !payment.password && !!payment.searchParams.get('data')
+  }
+  catch {
+    return false
   }
 }
 
