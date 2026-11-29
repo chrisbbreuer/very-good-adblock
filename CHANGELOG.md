@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/chrisbbreuer/very-good-adblock/compare/v0.4.1...v0.4.2)
+
+## 🐛 Bug Fixes
+
+- allow Apple Pay popups on Stripe Checkout ([5f5ad9a](https://github.com/chrisbbreuer/very-good-adblock/commit/5f5ad9a)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/chrisbbreuer/very-good-adblock/compare/v0.4.0...v0.4.1)
 
 ## 🐛 Bug Fixes
