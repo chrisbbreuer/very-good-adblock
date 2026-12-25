@@ -94,7 +94,7 @@
   },
   "dependencies": {
     "@stacksjs/buddy": "^0.75.628",
-    "@stacksjs/ts-cloud": "^0.7.93",
+    "@stacksjs/ts-cloud": "^0.17.10",
     "stacks": "^0.75.628"
   },
   "devDependencies": {
